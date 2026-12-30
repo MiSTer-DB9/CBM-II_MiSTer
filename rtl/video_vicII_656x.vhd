@@ -60,6 +60,11 @@ entity video_vicii_656x is
 		do: out unsigned(7 downto 0);
 
 		vicAddr: out unsigned(13 downto 0);
+		-- 6569 mixed g-access: addresses for the previous and current BMM
+		-- mode, valid when vicFetchMix = '1' (see fpga64_buslogic)
+		vicAddrFrom: out unsigned(13 downto 0);
+		vicAddrTo: out unsigned(13 downto 0);
+		vicFetchMix: out std_logic;
 		irq_n: out std_logic;
 
 		-- Video output
@@ -137,6 +142,8 @@ architecture rtl of video_vicii_656x is
 	-- mode
 	signal BMM: std_logic; -- Bitmap mode
 	signal BMMDelay: std_logic;
+	signal BMMPrev: std_logic; -- BMM as it was during the previous cycle's g-access
+	signal ECMPrev: std_logic; -- ECM as it was during the previous cycle's g-access
 	signal ECM: std_logic; -- Extended color mode
 	signal ECMDelay: std_logic;
 	signal MCM: std_logic; -- Multi color mode
@@ -173,6 +180,12 @@ architecture rtl of video_vicii_656x is
 -- Address generator
 	signal vicAddrReg : unsigned(13 downto 0);
 	signal vicAddrLoc : unsigned(13 downto 0);
+	signal vicAddrFromReg : unsigned(13 downto 0);
+	signal vicAddrFromLoc : unsigned(13 downto 0);
+	signal vicAddrToReg : unsigned(13 downto 0);
+	signal vicAddrToLoc : unsigned(13 downto 0);
+	signal fetchMixReg : std_logic;
+	signal fetchMixLoc : std_logic;
 
 -- Address counters
 	signal ColCounter: unsigned(9 downto 0) := (others => '0'); -- VC
@@ -277,6 +290,9 @@ begin
 -- -----------------------------------------------------------------------
 	ba <= baLoc;
 	vicAddr <= vicAddrReg when registeredAddress else vicAddrLoc;
+	vicAddrFrom <= vicAddrFromReg when registeredAddress else vicAddrFromLoc;
+	vicAddrTo <= vicAddrToReg when registeredAddress else vicAddrToLoc;
+	vicFetchMix <= fetchMixReg when registeredAddress else fetchMixLoc;
 	hSync <= hBlanking;
 	vSync <= vBlanking;
 	irq_n <= not IRQ;
@@ -380,19 +396,15 @@ vicStateMachine: process(clk)
 					when cycleChar =>
 						if rasterX(9 downto 3) = "0101000" then
 							if mode6569 = '1' or mode6572 = '1' then -- PAL/PAL-N
-							vicCycle <= cycleCalcSprites;
-						end if;
+								vicCycle <= cycleCalcSprites;
+							end if;
 							if mode6567R8  = '1' or mode6567old = '1' then -- New/Old NTSC
 								vicCycle <= cycleIdle1;
 							end if;
 						end if;
-					when cycleIdle1 =>
-						if mode6567R8  = '1' then
-							vicCycle <= cycleIdle2; -- New NTSC - 2 extra idle cycles (65 cycles/line)
-						else
-							vicCycle <= cycleCalcSprites; -- Old NTSC - 1 extra idle cycle (64 cycles/line)
-						end if;
-					when cycleIdle2 => vicCycle <= cycleCalcSprites;
+					-- NTSC adds an idle cycle before sprite 0; 6567R8 also adds one after sprite 7.
+					when cycleIdle1 => vicCycle <= cycleCalcSprites;
+					when cycleIdle2 => vicCycle <= cycleRefresh1;
 					when cycleCalcSprites => vicCycle <= cycleSpriteBa1;
 					when cycleSpriteBa1   => vicCycle <= cycleSpriteBa2;
 					when cycleSpriteBa2   => vicCycle <= cycleSpriteBa3;
@@ -408,6 +420,9 @@ vicStateMachine: process(clk)
 						vicCycle <= cycleSpriteA;
 						if sprite = 7 then
 							vicCycle <= cycleRefresh1;
+							if mode6567R8 = '1' then
+								vicCycle <= cycleIdle2;
+							end if;
 						end if;
 					when others =>
 						null;
@@ -437,31 +452,69 @@ vicStateMachine: process(clk)
 -- Address generator
 -- -----------------------------------------------------------------------
 	process(phi, vicCycle, sprite, shiftChars, idle,
-			VM, CB, ECM, BMM, nextChar, colCounter, rowCounter, MPtr, MCnt,
-			MDMA_next, refreshCounter)
+			VM, CB, ECM, BMM, ECMPrev, BMMPrev, variant, nextChar, colCounter, rowCounter, MPtr, MCnt,
+			MDMA_next, refreshCounter, mode6567R8)
+		variable bitmapAddr : unsigned(13 downto 0);
+		variable charAddr : unsigned(13 downto 0);
 	begin
+		bitmapAddr := CB(13) & colCounter & rowCounter;
+		charAddr := CB & nextChar(7 downto 0) & rowCounter;
+
+		vicAddrFromLoc <= (others => '1');
+		vicAddrToLoc <= (others => '1');
+		fetchMixLoc <= '0';
+
 		--
 		-- Default case ($3FFF fetches)
 		vicAddrLoc <= (others => '1');
 		if (idle = '0')
 		and shiftChars then
-			if BMM = '1' then
-				vicAddrLoc <= CB(13) & colCounter & rowCounter;
+			-- 6569 (NMOS): the g-access uses the new mode immediately, but a BMM
+			-- bit that was set in the previous cycle still selects the bitmap
+			-- address (VICE: regs[0x11] | (reg11_delay & 0x20)).
+			if BMM = '1' or (BMMPrev = '1' and variant = "00") then
+				vicAddrLoc <= bitmapAddr;
 			else
-				vicAddrLoc <= CB & nextChar(7 downto 0) & rowCounter;
+				vicAddrLoc <= charAddr;
+			end if;
+
+			-- 6569 (NMOS): when BMM changes, a RAM -> char ROM switch makes the
+			-- char ROM see the low address byte of the previous mode. The bus
+			-- logic knows the bank/ROM mapping, so hand it both addresses.
+			if BMMPrev = '1' then
+				vicAddrFromLoc <= bitmapAddr;
+			else
+				vicAddrFromLoc <= charAddr;
+			end if;
+			if ECMPrev = '1' then
+				vicAddrFromLoc(10 downto 9) <= "00";
+			end if;
+			if BMM = '1' then
+				vicAddrToLoc <= bitmapAddr;
+			else
+				vicAddrToLoc <= charAddr;
+			end if;
+			if ECM = '1' then
+				vicAddrToLoc(10 downto 9) <= "00";
+			end if;
+			if variant = "00" and BMM /= BMMPrev and phi = '0' then
+				fetchMixLoc <= '1';
 			end if;
 		end if;
 
 		case vicCycle is
 		when cycleRefresh1 | cycleRefresh2 | cycleRefresh3 | cycleRefresh4 | cycleRefresh5 =>
+			fetchMixLoc <= '0';
 			if emulateRefresh then
 				vicAddrLoc <= "111111" & refreshCounter;
 			else
 				vicAddrLoc <= (others => '-');
 			end if;
 		when cycleSpriteBa1 | cycleSpriteBa2 | cycleSpriteBa3 =>
+			fetchMixLoc <= '0';
 			vicAddrLoc <= (others => '1');
 		when cycleSpriteA =>
+			fetchMixLoc <= '0';
 			if phi = '1' then
 				if MDMA_Next(to_integer(sprite)) then
 					vicAddrLoc <= MPtr & MCnt(to_integer(sprite));
@@ -470,11 +523,14 @@ vicStateMachine: process(clk)
 				vicAddrLoc <= VM & "1111111" & sprite;
 			end if;
 		when cycleSpriteB =>
+			fetchMixLoc <= '0';
 			if MDMA_Next(to_integer(sprite)) then
 				vicAddrLoc <= MPtr & MCnt(to_integer(sprite));
 			end if;
 		when others =>
-			if ECM = '1' then
+			-- 6567R8 idle slots read $3FFF, including in extended color mode.
+			if ECM = '1' and not (mode6567R8 = '1' and
+			   (vicCycle = cycleIdle2 or vicCycle = cycleCalcSprites)) then
 				vicAddrLoc(10 downto 9) <= "00";
 			end if;
 			if phi = '1' then
@@ -488,6 +544,27 @@ vicStateMachine: process(clk)
 	begin
 		if rising_edge(clk) then
 			vicAddrReg <= vicAddrLoc;
+			vicAddrFromReg <= vicAddrFromLoc;
+			vicAddrToReg <= vicAddrToLoc;
+			fetchMixReg <= fetchMixLoc;
+		end if;
+	end process;
+
+-- -----------------------------------------------------------------------
+-- Mode bits of the previous cycle (6569 g-access address quirk)
+-- -----------------------------------------------------------------------
+-- Sampled at the end of phi2. A $D011 write in phi2 of cycle N reaches
+-- BMM/ECM in phi1 of cycle N+1 (myWr_b), so during the g-access of cycle
+-- N+1 BMM/ECM hold the new value and BMMPrev/ECMPrev the old one.
+	process(clk)
+	begin
+		if rising_edge(clk) then
+			if phi = '1'
+			and enaData = '1'
+			and baSync = '0' then
+				BMMPrev <= BMM;
+				ECMPrev <= ECM;
+			end if;
 		end if;
 	end process;
 
@@ -649,7 +726,7 @@ vicStateMachine: process(clk)
 				if sprite = 7 then
 					baSprite26 <= '1';
 				end if;
-				if vicCycle = cycleRefresh1 then
+				if vicCycle = cycleIdle2 or vicCycle = cycleRefresh1 then
 					baSprite37 <= '1';
 					baSpriteLast <= baSpriteLast and baSprite37;
 				end if;
@@ -658,7 +735,8 @@ vicStateMachine: process(clk)
 					baSpriteLast <= '1';
 				end if;
 
-				if MDMA_next(0) and (vicCycle = cycleCalcSprites) then
+				if MDMA_next(0) and
+				   (vicCycle = cycleCalcSprites or vicCycle = cycleSpriteBa1) then
 					baSprite04 <= '0';
 				end if;
 				if MDMA(1) and (vicCycle = cycleSpriteBa2) then
@@ -742,12 +820,10 @@ vicStateMachine: process(clk)
 					if badline then
 						rowCounter <= (others => '0');
 					end if;
-				when cycleSpriteA =>
-					-- 5. In the first phase of cycle 58, the VIC checks if RC=7. If so, the video
-					-- logic goes to idle state and VCBASE is loaded from VC (VC->VCBASE). If
-					-- the video logic is in display state afterwards (this is always the case
-					-- if there is a Bad Line Condition), RC is incremented.
-					if sprite = "000" then
+				when cycleSpriteBa2 | cycleSpriteA =>
+					-- RC/VCBASE update in cycle 58; 6567R8 sprite 0 starts one cycle later.
+					if (mode6567R8 = '1' and vicCycle = cycleSpriteBa2) or
+					   (mode6567R8 = '0' and vicCycle = cycleSpriteA and sprite = 0) then
 						if rowCounter = 7 then
 							colRestart <= colCounter;
 							idle <= '1';
@@ -759,7 +835,7 @@ vicStateMachine: process(clk)
 						end if;
 					end if;
 				when others =>
-					null;					
+					null;
 				end case;
 				if lastLineFlag then
 					-- 1. Once somewhere outside of the range of raster lines $30-$f7 (i.e.
@@ -781,7 +857,9 @@ vicStateMachine: process(clk)
 -- -----------------------------------------------------------------------
 -- X/Y Raster counter
 -- -----------------------------------------------------------------------
-cycleLast <= (vicCycle = cycleSpriteB) and (sprite = 2);
+-- 6567R8 starts the raster line with sprite 3's second data cycle.
+cycleLast <= (vicCycle = cycleSpriteA) and (sprite = 3) when mode6567R8 = '1' else
+             (vicCycle = cycleSpriteB) and (sprite = 2);
 rasterY_next <= (others => '0') when lastLineFlag else RasterY + 1;
 
 rasterCounters: process(clk, rasterX, rasterXDelay)

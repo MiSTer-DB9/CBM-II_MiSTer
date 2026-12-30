@@ -301,6 +301,11 @@ video_vicii_656x #(
    .DO(vicData),
 
    .vicAddr(vicAddr[13:0]),
+   // P500 character ROM is selected by TPI1 (vicdotsel), independent
+   // of the fetch address. A mode change cannot cross a C64 ROM window.
+   .vicAddrFrom(),
+   .vicAddrTo(),
+   .vicFetchMix(),
    .addrValid(aec),
    .irq_n(irq_vic),
 
