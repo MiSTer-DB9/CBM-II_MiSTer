@@ -16,6 +16,7 @@
 module cbm2_main (
    input              model,     // 0=Professional, 1=Business
    input              profile,   // 0=Low, 1=High (Business only)
+   input        [1:0] monoColour,
    input              ntsc,      // 0=PAL, 1=NTSC
    input              newVic,    // 0=6567R56A/6569R1 VIC-II, 1=later revs
    input              cpu2MHz,   // 0=1MHz, 1=2MHz CPU
@@ -391,9 +392,15 @@ always @(posedge clk_sys) begin
    end
 end
 
-wire  [7:0] crtcR = crtcOut ? 8'h00 : 8'h00;
-wire  [7:0] crtcG = crtcOut ? 8'hf8 : 8'h00;
-wire  [7:0] crtcB = crtcOut ? 8'h00 : 8'h00;
+reg [23:0] crtcColour;
+always @* begin
+   case (monoColour)
+      2'd0: crtcColour = 24'hFFFFFF; // White
+      2'd1: crtcColour = 24'h00FF00; // Green
+      2'd2: crtcColour = 24'hFFCA00; // Amber
+      2'd3: crtcColour = 24'hFF0000; // Red
+   endcase
+end
 
 // ============================================================================
 // Video mux
@@ -401,9 +408,7 @@ wire  [7:0] crtcB = crtcOut ? 8'h00 : 8'h00;
 
 always @(posedge clk_sys) begin
    if (model) begin
-      r      <= crtcR;
-      g      <= crtcG;
-      b      <= crtcB;
+      {r, g, b} <= crtcOut ? crtcColour : 24'h000000;
       hsync  <= crtcHsync;
       vsync  <= crtcVsync;
       hblank <= crtcHblank;

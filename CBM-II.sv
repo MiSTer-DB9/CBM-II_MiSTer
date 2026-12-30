@@ -40,7 +40,7 @@ localparam NDRIVES=2;
 // 0         1         2         3          4         5         6
 // 01234567890123456789012345678901 23456789012345678901234567890123
 // 0123456789ABCDEFGHIJKLMNOPQRSTUV 0123456789ABCDEFGHIJKLMNOPQRSTUV
-// XXXXXXXX XXXXXXXXXXXXXXXXXXXXXXX XXXXXXXXXX  XXXXXXXX
+// XXXXXXXX XXXXXXXXXXXXXXXXXXXXXXX XXXXXXXXXX  XXXXXXXXXX
 
 `include "build_id.v"
 localparam CONF_STR = {
@@ -85,6 +85,7 @@ localparam CONF_STR = {
 	"P2,Audio & Video;",
 	"H2P2O[12],TV System,PAL,NTSC;",
 	"H1P2O[25],VIC-II Revision,Early,Later;",
+	"h0h1P2O[53:52],Mono Colour,White,Green,Amber,Red;",
 	"H2P2-;",
 	"P2O[17:16],Aspect Ratio,Original,Full Screen,[ARC1],[ARC2];",
 	"P2O[20:18],Scandoubler Fx,None,HQ2x-320,HQ2x-160,CRT 25%,CRT 50%,CRT 75%;",
@@ -1078,6 +1079,7 @@ cbm2_main main (
 
 	.model(model_active),
 	.profile(profile),
+	.monoColour(cfgcust ? status[53:52] : {1'b0, model7x0}),
 	.ntsc(ntsc_active),
 	.newVic(newVic),
 	.cpu2MHz(cpu2MHz),
