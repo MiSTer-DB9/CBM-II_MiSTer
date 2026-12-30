@@ -206,6 +206,7 @@ cpu_6509 cpu (
    .widePO(1'b0),
    .clk(clk_sys),
    .enable(enableCpu),
+   .tick_1m(enableIO_p & phase),
    .reset(reset),
 
    .nmi_n(1'b1),
