@@ -34,6 +34,14 @@ module cbm2_main (
    input              clk_sdr,
    input              reset_n,
 
+   input              acia_xtal_ce,
+   input              uart_rxd,
+   output             uart_txd,
+   input              uart_cts,
+   output             uart_rts,
+   input              uart_dsr,
+   output             uart_dtr,
+
    input       [10:0] ps2_key,
    input              kbd_reset,
 
@@ -647,10 +655,23 @@ mos6526 cia (
 wire       irq_acia;
 reg [7:0]  aciaData;
 
+reg uart_rxd_meta = 1, uart_rxd_sync = 1;
+reg uart_cts_meta = 1, uart_cts_sync = 1;
+reg uart_dsr_meta = 1, uart_dsr_sync = 1;
+always @(posedge clk_sys) begin
+   uart_rxd_meta <= uart_rxd;
+   uart_rxd_sync <= uart_rxd_meta;
+   uart_cts_meta <= uart_cts;
+   uart_cts_sync <= uart_cts_meta;
+   uart_dsr_meta <= uart_dsr;
+   uart_dsr_sync <= uart_dsr_meta;
+end
+
 glb6551 acia (
    .CLK(clk_sys),
    .RESET_N(~reset),
-   .PH_2(enableIO_p),
+   // The ACIA samples on the falling edge before the CPU advances its bus.
+   .PH_2(enableCpu),
    .DI(cpuDo),
    .DO(aciaData),
    .CS({~cs_acia, 1'b1}),
@@ -660,14 +681,14 @@ glb6551 acia (
    .IRQ(irq_acia),
    .RX_CLK(),
    .RX_CLK_IN(1'b0),
-   .XTAL_CLK_IN(1'b0),
-   .TXDATA_OUT(),
-   .RXDATA_IN(1'b1),
-   .RTS(),
-   .CTS(1'b0),
-   .DCD(1'b0),
-   .DTR(),
-   .DSR(1'b0)
+   .XTAL_CLK_IN(acia_xtal_ce),
+   .TXDATA_OUT(uart_txd),
+   .RXDATA_IN(uart_rxd_sync),
+   .RTS(uart_rts),
+   .CTS(uart_cts_sync),
+   .DCD(uart_dsr_sync),
+   .DTR(uart_dtr),
+   .DSR(uart_dsr_sync)
 );
 
 // ============================================================================

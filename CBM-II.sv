@@ -20,7 +20,6 @@ module emu
 
 assign ADC_BUS = 'Z;
 assign {USER_OUT[6], USER_OUT[1:0]} = '1;
-assign {UART_RTS, UART_TXD, UART_DTR} = 0;
 assign {DDRAM_CLK, DDRAM_BURSTCNT, DDRAM_ADDR, DDRAM_DIN, DDRAM_BE, DDRAM_RD, DDRAM_WE} = '0;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 
@@ -44,7 +43,7 @@ localparam NDRIVES=2;
 
 `include "build_id.v"
 localparam CONF_STR = {
-	"CBM-II;;",
+	"CBM-II;UART9600:19200:4800:2400:1200:600:300;",
 	"HAO[50],Drive #8 Type,8250,4040;",
 	"HAHCS0,D80D82, Mount #8.0;",
 	"HAHCS1,D80D82, Mount #8.1;",
@@ -131,6 +130,27 @@ localparam CONF_STR = {
 wire clk_sys;
 wire clk_vid;
 wire clk_sdr;
+
+// 1.8432 MHz / 50 MHz = 576 / 15625. Transfer each tick as a toggle.
+reg  [13:0] acia_xtal_phase = 0;
+wire [13:0] acia_xtal_sum = acia_xtal_phase + 14'd576;
+reg         acia_xtal_toggle = 0;
+always @(posedge CLK_50M) begin
+	if (acia_xtal_sum >= 14'd15625) begin
+		acia_xtal_phase <= acia_xtal_sum - 14'd15625;
+		acia_xtal_toggle <= ~acia_xtal_toggle;
+	end else begin
+		acia_xtal_phase <= acia_xtal_sum;
+	end
+end
+
+reg acia_xtal_meta = 0, acia_xtal_sync = 0, acia_xtal_prev = 0;
+always @(posedge clk_sys) begin
+	acia_xtal_meta <= acia_xtal_toggle;
+	acia_xtal_sync <= acia_xtal_meta;
+	acia_xtal_prev <= acia_xtal_sync;
+end
+wire acia_xtal_ce = acia_xtal_sync ^ acia_xtal_prev;
 
 wire pll_reset;
 wire pll_cfg_reset;
@@ -1095,6 +1115,14 @@ cbm2_main main (
 	.clk_sys(clk_sys),
 	.clk_sdr(clk_sdr),
 	.reset_n(reset_n),
+
+	.acia_xtal_ce(acia_xtal_ce),
+	.uart_rxd(UART_RXD),
+	.uart_txd(UART_TXD),
+	.uart_cts(UART_CTS),
+	.uart_rts(UART_RTS),
+	.uart_dsr(UART_DSR),
+	.uart_dtr(UART_DTR),
 
 	.kbd_reset(~reset_n & ~status[13]),
 	.ps2_key(ps2_key),

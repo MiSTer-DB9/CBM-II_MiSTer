@@ -20,6 +20,7 @@ MiSTer FPGA core for the [Commodore CBM-II line of 8-bit computers](http://cbmst
 * Optional external RAM in segment 15.
 * Optional external ROM at location $2000, $4000 and $6000 in segment 15.
 * External IEC through USER_IO port (requires modified kernal or external ROM)
+* Serial port through MiSTer's internal UART
 
 ### Disk support
 
