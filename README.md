@@ -8,6 +8,7 @@ MiSTer FPGA core for the [Commodore CBM-II line of 8-bit computers](http://cbmst
 ## Core Features
 
 * Business (80-column monochrome) and Professional (40 column colour with VIC-II) models
+* Optional 5 MHz 8088 daughterboard for Business models
 * 128kB, 256kB or full memory (~1MB) options
 * VIC-II (P500 model) or 6545 CRTC (B600/B700 models) video
 * SID audio
@@ -49,12 +50,13 @@ The core needs three boot ROMs with the Basic, Kernal and character set ROM for 
 `boot1.rom` contains the ROMs for the Low Profile Business model (B6x0), and
 `boot2.rom` contains the ROMs for the High Profile Business model (B7x0).
 
-The layout of these three ROM files is identical:
+All three bundles share the first 44 KiB. The Business bundles also include U14.
 
 * `0000`-`3FFF` Basic 128 *(16 KiB)*
 * `4000`-`7FFF` Basic 256 *(16 KiB)*
 * `8000`-`9FFF` Kernal *(8 KiB)*
 * `A000`-`AFFF` Character set *(4 KiB)*
+* `B000`-`BFFF` Coprocessor U14 *(4 KiB)* (Business model only)
 
 For the Professional model, only Basic 128 exists. In that case, the Basic 256 is replaced with a copy
 of Basic 128.
@@ -86,6 +88,15 @@ External RAM can be activated in slots `$0800-$1FFF`, `$2000-$3FFF`, `$4000-$5FF
 To activate external RAM in a specific slot, set the slot to 'RAM' in the "ROM/RAM Configuration"
 menu.
 
+## 8088 Coprocessor
+
+Select **Hardware > System > B630** or **B730**. Both systems enable the 8088 coprocessor. For a **Custom** system, select **Business LP** or **Business HP** and turn **8088 Copro** on. It defaults to off.
+
+Set **Drive #8 Type** to **8250**. Mount the [MS-DOS 1.25 or CP/M-86 1.1 boot image](https://www.zimmers.net/anonftp/pub/cbm/b/os/index.html) in **#8.0**. Disks need to be specially prepared for the
+8050/8250 drive, the drive cannot read standard MS-DOS or CP/M disks.
+
+Enter `DIRECTORY` to clear the initial D80 error. Enter `DLOAD"*"`, wait for `READY.`, then enter `RUN`.
+
 ## Acknowlegements
 
 This core could not exist without the following projects:
@@ -100,6 +111,7 @@ This core could not exist without the following projects:
 * M6532, from k7800 (c) by Jamie Blanks
 * MOS6551, from CoCo3FPGA (c) 2008 Gary Becker (gary_l_becker@yahoo.com)
 * C1351 Mouse, from C64_MiSTer by Sorgelig
+* MCL86/KF8259/KF8288, from PCXT_MiSTer by various authors
 
 Most of these projects include changes contributed by other authors.
 See the source code for the full copyright notices.

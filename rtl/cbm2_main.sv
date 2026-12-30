@@ -20,7 +20,8 @@ module cbm2_main (
    input              newVic,    // 0=6567R56A/6569R1 VIC-II, 1=later revs
    input              cpu2MHz,   // 0=1MHz, 1=2MHz CPU
    input        [1:0] ramSize,   // 0=128k, 1=256k, 2=896k
-   input        [1:0] copro,
+   input              coproEn,
+   input              coproMemEnable,
    input        [3:1] extbankrom,
    input        [3:0] extbankram,
 
@@ -29,6 +30,7 @@ module cbm2_main (
 
    input       [31:0] CLK,
    input              clk_sys,
+   input              clk_sdr,
    input              reset_n,
 
    input       [10:0] ps2_key,
@@ -95,19 +97,28 @@ typedef enum bit[4:0] {
    CYCLE_VID4, CYCLE_VID5
 } sysCycle_t;
 
-sysCycle_t PHASE_START = sysCycle_t.first();
-wire [4:0] PHASE_END   = model ? sysCycle_t.last() : CYCLE_VID3;
+wire [4:0] PHASE_END = model ? CYCLE_VID5 : CYCLE_VID3;
 
 sysCycle_t sysCycle, preCycle;
 reg        reset = 0;
 reg        sysEnable;
 reg        sys2MHz;
 
-wire       coproEn = model & |copro;
+reg        coproSlots;
+wire       coproCycle = coproSlots && sysCycle >= CYCLE_EXT4 && sysCycle <= CYCLE_EXT7;
+wire       coproCE, coproWE;
+wire [24:0] coproAddr;
+wire [7:0] coproData;
+wire       systemWe;
+
+always @(posedge clk_sys) begin
+   // Keep the SDRAM mux on the same client through EXT4..EXT7.
+   if (sysCycle == CYCLE_CPU3) coproSlots <= coproEn && coproMemEnable;
+end
 
 // IOCTL cycle
 assign io_cycle = (sysCycle >= CYCLE_EXT0 && sysCycle <= CYCLE_EXT3 && rfsh_cycle != 1)
-               || (sysCycle >= CYCLE_EXT4 && sysCycle <= CYCLE_EXT7);
+               || (!coproCycle && sysCycle >= CYCLE_EXT4 && sysCycle <= CYCLE_EXT7);
 
 // Video cycle (VIC or CRTC)
 wire vid_cycle  = sysCycle >= CYCLE_VID0 && sysCycle <= CYCLE_VID5;
@@ -118,17 +129,18 @@ wire cpuPhase   = phase | (sys2MHz & (model | ~(cs_vic | cs_sid)));
 wire cpu_cycle  = sysCycle >= CYCLE_CPU0 && sysCycle <= CYCLE_CPU3 && cpuPhase;
 
 wire enableVic  = sysCycle == CYCLE_VID3;
-wire enableCrtc = sysCycle == CYCLE_VID0.prev();
+wire enableCrtc = sysCycle == CYCLE_EXT7;
 wire enableIO_n = sysCycle == CYCLE_CPU2        && cpuPhase;
-wire enableIO_p = sysCycle == CYCLE_CPU3.next() && cpuPhase;
+wire enableIO_p = sysCycle == CYCLE_EXT4        && cpuPhase;
 wire enableCpu  = sysCycle == CYCLE_CPU3        && cpuPhase;
 wire pulseWr_io = enableCpu && cpuWe;
 
-// assign ramWE = cpuWe && cpu_cycle;
-assign ramCE = cs_ram && !sysCycle[4] && !sysCycle[1:0] && (cpu_cycle || vid_cycle);
+assign ramCE = coproCycle ? coproCE
+                         : cs_ram && !sysCycle[4] && !sysCycle[1:0] && (cpu_cycle || vid_cycle);
 
-assign ramAddr = systemAddr;
-assign ramOut = cpuDo;
+assign ramAddr = coproCycle ? coproAddr : systemAddr;
+assign ramOut = coproCycle ? coproData : cpuDo;
+assign ramWE = coproCycle ? coproWE : systemWe;
 
 assign sysCycle = sysEnable ? preCycle : CYCLE_EXT0;
 assign pause_out = ~sysEnable;
@@ -141,7 +153,7 @@ always @(posedge clk_sys) begin
    refresh <= 0;
 
    if (preCycle == PHASE_END) begin
-      preCycle <= PHASE_START;
+      preCycle <= CYCLE_EXT0;
       phase <= ~phase;
 
       if (phase) begin
@@ -203,7 +215,7 @@ cpu_6509 cpu (
 
 reg  [4:0] refen_cnt;
 reg        refrdy;
-reg        busy2_n = 1;
+wire       coproBusy2_n;
 reg        p2refgnt = 1;
 
 wire p2reffreq = refen_cnt == (sys2MHz ? 20 : 10);
@@ -220,7 +232,7 @@ always @(posedge clk_sys) begin
    if (enableIO_p)
       refrdy <= ~(p2reffreq & cpuSync);
 
-   if (!busy2_n)
+   if (coproEn && !coproBusy2_n)
       refrdy <= 1;
 end
 
@@ -461,31 +473,68 @@ sid_top #(
 //    PRB1 = BUSY2 (1=>8088/Z80 OFF DBUS)
 //    PRB2 = SEMAPHORE 8088/Z80
 //    PRB3 = SEMAPHORE 6509
-//    PRB4 = UNUSED
-//    PRB5 = UNUSED
+//    PRB4 = DATA/COMMAND
+//    PRB5 = DIRECTION
 //    PRB6 = IRQ TO 8088/Z80 (LO)
-//    PRB7 = UNUSED
+//    PRB7 = IRQ7 TO 8088 (HI)
 // ============================================================================
 
-wire       irq_ipcia = 0;
-reg [7:0]  ipciaData = 0;
+wire       irq_ipcia_n;
+wire [7:0] ipciaData;
+wire [7:0] ipcPa, ipcPb, ipcPaIn, ipcPbIn;
+wire       ipcFlag_n;
+wire       ipcReset = reset || !coproEn;
 
-// mos6526 ipcia (
-//    .mode(0),
+mos6526 ipcia (
+   .mode(1'b0),
+   .clk(clk_sys),
+   .phi2_p(enableIO_p),
+   .phi2_n(enableIO_n),
+   .res_n(!ipcReset),
+   .cs_n(!cs_ipcia),
+   .rw(!cpuWe),
+   .rs(cpuAddr[3:0]),
+   .db_in(cpuDo),
+   .db_out(ipciaData),
+   .pa_in(ipcPaIn),
+   .pa_out(ipcPa),
+   .pa_oe(),
+   .pb_in(ipcPbIn),
+   .pb_out(ipcPb),
+   .pb_oe(),
+   .flag_n(ipcFlag_n),
+   .pc_n(),
+   .tod(todclk),
+   .sp_in(1'b1),
+   .sp_out(),
+   .cnt_in(1'b1),
+   .cnt_out(),
+   .irq_n(irq_ipcia_n)
+);
 
-//    .clk(clk_sys),
-//    .phi2_p(enableIO_p),
-//    .phi2_n(enableIO_n),
-//    .res_n(~reset & coproEn),
-//    .cs_n(~cs_ipcia),
-//    .rw(~cpuWe),
-
-//    .rs(cpuAddr[3:0]),
-//    .db_in(cpuDo),
-//    .db_out(ipciaData),
-
-//    .irq_n(irq_ipcia)
-// );
+cbm2_8088 board8088 (
+   .clk_sys(clk_sys),
+   .clk_sdr(clk_sdr),
+   .reset(ipcReset),
+   .pause(pause_out),
+   .profile(profile),
+   .ramSize(ramSize),
+   .dramon(dramon),
+   .tod(todclk),
+   .cia_pa(ipcPa),
+   .cia_pb(ipcPb),
+   .cia_pa_in(ipcPaIn),
+   .cia_pb_in(ipcPbIn),
+   .cia_flag_n(ipcFlag_n),
+   .busy2_n(coproBusy2_n),
+   .slot_start(coproCycle && sysCycle == CYCLE_EXT4),
+   .slot_end(coproCycle && sysCycle == CYCLE_EXT7),
+   .mem_ce(coproCE),
+   .mem_we(coproWE),
+   .mem_addr(coproAddr),
+   .mem_dout(coproData),
+   .mem_din(ramData)
+);
 
 // ============================================================================
 // 6526 CIA  COMPLEX INTERFACE ADAPTER -- GAME / IEEE DATA / USER
@@ -720,7 +769,7 @@ mos_tpi tpi1 (
    .pc_in(tpi1_pco & {
       3'b111,
       irq_acia,
-      irq_ipcia,
+      !coproEn || irq_ipcia_n,
       irq_cia,
       (ieee_dirctl | ieee_i.srq) & tpi1_pbo[1],
       todclk
@@ -855,12 +904,12 @@ cbm2_buslogic buslogic (
    .crtcAddr(crtcMa),
    .vidDi(vidDi),
 
-   .dramon(dramon),
+   .dramon(dramon && (!coproEn || coproBusy2_n)),
    .vicdotsel(vicdotsel),
    .statvid(statvid),
 
    .systemAddr(systemAddr),
-   .systemWe(ramWE),
+   .systemWe(systemWe),
 
    .ramData(ramData),
 

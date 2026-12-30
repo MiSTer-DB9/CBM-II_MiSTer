@@ -40,7 +40,7 @@ localparam NDRIVES=2;
 // 0         1         2         3          4         5         6
 // 01234567890123456789012345678901 23456789012345678901234567890123
 // 0123456789ABCDEFGHIJKLMNOPQRSTUV 0123456789ABCDEFGHIJKLMNOPQRSTUV
-// XXXXXXX  XXXXXXXXXXXXXXXXXXXXXXX XXXXXXXXXX  XXXXXXXX
+// XXXXXXXX XXXXXXXXXXXXXXXXXXXXXXX XXXXXXXXXX  XXXXXXXX
 
 `include "build_id.v"
 localparam CONF_STR = {
@@ -61,10 +61,11 @@ localparam CONF_STR = {
 	"-;",
 
 	"P1,Hardware;",
-	"P1O[4:2],System,P500,B610,B620,B710,B720,Custom;",
+	"P1O[4:2],System,P500,B610,B620,B630,B710,B720,B730,Custom;",
 	"h0P1-;",
 	"h0P1O[6:5],Model,Professional,Business LP,Business HP;",
 	"h0H1P1O[11],CPU Clock,1 MHz,2 MHz;",
+	"h0h1P1O[7],8088 Copro,Off,On;",
 	"h0P1O[10:9],RAM,128K,256K,896K;",
 	"h0h1P1-;H1h6P1-;",
 	"h0h1P1O[37],Enable Joysticks,No,Yes;",
@@ -651,11 +652,10 @@ wire load_prg      = ioctl_index == 9;
 
 // System configuration
 wire       model500 = status[4:2] == 0;
-// wire    model6x0 = status[4:2] == 1 || status[4:2] == 2;
-wire       model7x0 = status[4:2] == 3 || status[4:2] == 4;
-wire       modelx10 = status[4:2] == 0 || status[4:2] == 1 || status[4:2] == 3;
-// wire    modelx20 = status[4:2] == 2 || status[4:2] == 4;
-wire       cfgcust  = status[4:2] == 5;
+wire       model7x0 = status[4:2] == 4 || status[4:2] == 5 || status[4:2] == 6;
+wire       modelx10 = status[4:2] == 0 || status[4:2] == 1 || status[4:2] == 4;
+wire       modelx30 = status[4:2] == 3 || status[4:2] == 6;
+wire       cfgcust  = status[4:2] == 7;
 
 wire       model_requested = cfgcust ? |status[6:5] : ~model500;  // 0=P, 1=B
 wire       profile = cfgcust ? status[6]    : model7x0;           // 0=P/L, 1=H
@@ -683,6 +683,7 @@ reg  [7:0] io_cycle_data;
 
 reg        chrgen_wr;
 reg  [2:0] extbankrom = 0;
+reg  [1:0] copro_rom_present = 0;
 reg        prg_freeze;
 
 localparam [2:0] PRG_LINK_LO_READ  = 3'd0,
@@ -699,6 +700,10 @@ reg [24:0] prg_relink_line_addr;
 reg [24:0] prg_relink_mem_addr;
 reg [24:0] prg_relink_next_addr;
 reg  [7:0] prg_relink_link_lo;
+
+wire copro_en = model_active && (cfgcust ? status[7] : modelx30) && copro_rom_present[profile];
+wire copro_mem_enable = reset_n && !ioctl_download && !ioctl_req_wr &&
+                        !prg_relink && !inj_meminit && !erasing && !force_erase;
 
 always @(posedge clk_sys) begin
 	reg  [4:0] erase_to;
@@ -867,21 +872,16 @@ always @(posedge clk_sys) begin
 			if (ioctl_addr < 'hB000)
 				ioctl_req_wr <= 1;
 		end
-		else if (load_rom_b6x0) begin
-			if (ioctl_addr == 0)
-				ioctl_load_addr <= 25'h100_0000;
-			if (ioctl_addr < 'hB000) begin
+		else if (load_rom_b6x0 || load_rom_b7x0) begin
+			if (ioctl_addr == 0) begin
+				ioctl_load_addr <= {8'h80, load_rom_b7x0, 16'h0000};
+				copro_rom_present[load_rom_b7x0] <= 0;
+			end
+			if (ioctl_addr < 'hC000) begin
 				ioctl_req_wr <= 1;
 				if (ioctl_addr[15:12] == 'hA) chrgen_wr <= 1;
 			end
-		end
-		else if (load_rom_b7x0) begin
-			if (ioctl_addr == 0)
-				ioctl_load_addr <= 25'h101_0000;
-			if (ioctl_addr < 'hB000) begin
-				ioctl_req_wr <= 1;
-				if (ioctl_addr[15:12] == 'hA) chrgen_wr <= 1;
-			end
+			if (ioctl_addr == 'hBFFF) copro_rom_present[load_rom_b7x0] <= 1;
 		end
 		else if (load_prg) begin
 			if (ioctl_addr == 0) begin
@@ -1082,7 +1082,8 @@ cbm2_main main (
 	.newVic(newVic),
 	.cpu2MHz(cpu2MHz),
 	.ramSize(ramsize),
-	.copro(2'b00),
+	.coproEn(copro_en),
+	.coproMemEnable(copro_mem_enable),
 	.extbankrom(extbankrom),
 	.extbankram(status[41:38]),
 
@@ -1090,6 +1091,7 @@ cbm2_main main (
 	.pause_out(pause),
 
 	.clk_sys(clk_sys),
+	.clk_sdr(clk_sdr),
 	.reset_n(reset_n),
 
 	.kbd_reset(~reset_n & ~status[13]),

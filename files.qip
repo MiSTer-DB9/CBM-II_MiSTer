@@ -4,6 +4,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/pll_reconfig_manager.sv
 set_global_assignment -name VERILOG_FILE rtl/c1351.v
 set_global_assignment -name VHDL_FILE rtl/cpu_6509.vhd
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cbm2_main.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/cbm2_8088.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cbm2_buslogic.sv
 set_global_assignment -name VHDL_FILE rtl/cbm2_keyboard.vhd
 set_global_assignment -name VHDL_FILE rtl/fpga64_rgbcolor.vhd
@@ -17,6 +18,7 @@ set_global_assignment -name VERILOG_FILE rtl/mos6551/6551rx.v
 set_global_assignment -name VERILOG_FILE rtl/sdram.v
 set_global_assignment -name QIP_FILE rtl/sid/sid.qip
 set_global_assignment -name QIP_FILE rtl/t65/t65.qip
+set_global_assignment -name QIP_FILE rtl/8088/8088.qip
 set_global_assignment -name VHDL_FILE rtl/video_vicII_656x.vhd
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/video_sync_crtc.sv
 set_global_assignment -name VHDL_FILE rtl/video_sync_vic.vhd
