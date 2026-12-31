@@ -24,6 +24,7 @@ entity cpu_6509 is
 
 		clk     : in  std_logic;
 		enable  : in  std_logic;
+		tick_1m : in  std_logic;
 		reset   : in  std_logic;
 		nmi_n   : in  std_logic;
 		nmi_ack : out std_logic;
@@ -43,6 +44,7 @@ end cpu_6509;
 -- -----------------------------------------------------------------------
 
 architecture rtl of cpu_6509 is
+	constant holdTicks : positive := 350000;
 	signal localA : std_logic_vector(23 downto 0);
 	signal localDi : std_logic_vector(7 downto 0);
 	signal localDo : std_logic_vector(7 downto 0);
@@ -52,12 +54,15 @@ architecture rtl of cpu_6509 is
 	signal localAccess : std_logic;
 	signal exeReg : std_logic_vector(7 downto 0);
 	signal indReg : std_logic_vector(7 downto 0);
+	signal regWrite, exeCharged, indCharged : std_logic;
+	signal selectedReg, bankOut : std_logic_vector(7 downto 0);
+	signal charged : std_logic;
 
 	signal indCount : unsigned(2 downto 0);
 	signal lastA0 : std_logic;
 begin
 
-	cpu: work.T65
+	cpu: entity work.T65
 	port map(
 		Mode    => "00",
 		Res_n   => not reset,
@@ -77,7 +82,23 @@ begin
 	);
 
 	localAccess <= '1' when localA(15 downto 1) = X"000"&"000" else '0';
-	localDi     <= localDo when localWe = '0' else std_logic_vector(din) when localAccess = '0' else exeReg when localA(0) = '0' else indReg;
+	regWrite <= localAccess and not localWe and enable;
+
+	-- Approximate 6509 retention with the NMOS 6510 hold time. All four
+	-- unused bits of a register are written together and share a timer.
+	exeCharge: entity work.charge_timer
+		generic map (short_ticks => holdTicks, long_ticks => holdTicks)
+		port map (clk, reset, tick_1m, regWrite and not localA(0), '1', '1', exeCharged);
+	indCharge: entity work.charge_timer
+		generic map (short_ticks => holdTicks, long_ticks => holdTicks)
+		port map (clk, reset, tick_1m, regWrite and localA(0), '1', '1', indCharged);
+
+	selectedReg <= exeReg when localA(0) = '0' else indReg;
+	charged <= exeCharged when localA(0) = '0' else indCharged;
+	localDi <= localDo when localWe = '0' else
+	           std_logic_vector(din) when localAccess = '0' else
+	           selectedReg when widePO = '1' or charged = '1' else
+	           "0000" & selectedReg(3 downto 0);
 
 	process(clk)
 	begin
@@ -85,17 +106,12 @@ begin
 			if reset = '1' then
 				exeReg <= X"0F";
 				indReg <= X"0F";
-			elsif localAccess = '1' and localWe = '0' and enable = '1' then
+			elsif regWrite = '1' then
 				if localA(0) = '0' then
 					exeReg <= localDo;
 				else
 					indReg <= localDo;
 				end if;
-			end if;
-
-			if widePO = '0' then
-				exeReg(7 downto 4) <= (others => '0');
-				indReg(7 downto 4) <= (others => '0');
 			end if;
 		end if;
 	end process;
@@ -124,7 +140,8 @@ begin
 	
 	addr <= unsigned(localA(15 downto 0));
 	dout <= unsigned(localDo) when localAccess = '0' or widePO = '1' else unsigned("0000" & localDo(3 downto 0));
-	pout <= unsigned(indReg) when localSync = '0' and indCount >= 4 else unsigned(exeReg);
+	bankOut <= indReg when localSync = '0' and indCount >= 4 else exeReg;
+	pout <= unsigned(bankOut) when widePO = '1' else unsigned("0000" & bankOut(3 downto 0));
 	we   <= not localWe;
 	sync <= localSync;
 end architecture;
