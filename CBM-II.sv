@@ -54,6 +54,14 @@ module emu
 	output        HDMI_BLACKOUT,
 	output        HDMI_BOB_DEINT,
 
+	// [MiSTer-DB9 BEGIN] - DB9/SNAC8 support: hand-expanded port list (rejecting `include "sys/emu_ports.vh"), LFB inputs upstream added to emu_ports.vh
+	input   [5:0] LFB_FMT,
+	input  [31:0] LFB_BASE,
+	input  [11:0] LFB_WIDTH,
+	input  [11:0] LFB_HEIGHT,
+	input  [13:0] LFB_STRIDE,
+	// [MiSTer-DB9 END]
+
 `ifdef MISTER_FB
 	// Use framebuffer in DDRAM
 	// FB_FORMAT:
@@ -178,7 +186,6 @@ assign ADC_BUS = 'Z;
 // [MiSTer-DB9 BEGIN] - DB9/SNAC8 support: USER_PP driven by wrapper; USER_OUT driven by joydb (USER_OUT_DRIVE) below
 assign USER_PP = USER_PP_DRIVE;
 // [MiSTer-DB9 END]
-assign {UART_RTS, UART_TXD, UART_DTR} = 0;
 assign {DDRAM_CLK, DDRAM_BURSTCNT, DDRAM_ADDR, DDRAM_DIN, DDRAM_BE, DDRAM_RD, DDRAM_WE} = '0;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 
@@ -198,11 +205,11 @@ localparam NDRIVES=2;
 // 0         1         2         3          4         5         6
 // 01234567890123456789012345678901 23456789012345678901234567890123
 // 0123456789ABCDEFGHIJKLMNOPQRSTUV 0123456789ABCDEFGHIJKLMNOPQRSTUV
-// XXXXXXX  XXXXXXXXXXXXXXXXXXXXXXX XXXXXXXXXX  XXXXXXXX
+// XXXXXXXX XXXXXXXXXXXXXXXXXXXXXXX XXXXXXXXXX  XXXXXXXXXX
 
 `include "build_id.v"
 localparam CONF_STR = {
-	"CBM-II;;",
+	"CBM-II;UART9600:19200:4800:2400:1200:600:300;",
 	"HAO[50],Drive #8 Type,8250,4040;",
 	"HAHCS0,D80D82, Mount #8.0;",
 	"HAHCS1,D80D82, Mount #8.1;",
@@ -219,10 +226,11 @@ localparam CONF_STR = {
 	"-;",
 
 	"P1,Hardware;",
-	"P1O[4:2],System,P500,B610,B620,B710,B720,Custom;",
+	"P1O[4:2],System,P500,B610,B620,B630,B710,B720,B730,Custom;",
 	"h0P1-;",
 	"h0P1O[6:5],Model,Professional,Business LP,Business HP;",
 	"h0H1P1O[11],CPU Clock,1 MHz,2 MHz;",
+	"h0h1P1O[7],8088 Copro,Off,On;",
 	"h0P1O[10:9],RAM,128K,256K,896K;",
 	"h0h1P1-;H1h6P1-;",
 	"h0h1P1O[37],Enable Joysticks,No,Yes;",
@@ -242,6 +250,7 @@ localparam CONF_STR = {
 	"P2,Audio & Video;",
 	"H2P2O[12],TV System,PAL,NTSC;",
 	"H1P2O[25],VIC-II Revision,Early,Later;",
+	"h0h1P2O[53:52],Mono Colour,White,Green,Amber,Red;",
 	"H2P2-;",
 	"P2O[17:16],Aspect Ratio,Original,Full Screen,[ARC1],[ARC2];",
 	"P2O[20:18],Scandoubler Fx,None,HQ2x-320,HQ2x-160,CRT 25%,CRT 50%,CRT 75%;",
@@ -291,6 +300,27 @@ localparam CONF_STR = {
 wire clk_sys;
 wire clk_vid;
 wire clk_sdr;
+
+// 1.8432 MHz / 50 MHz = 576 / 15625. Transfer each tick as a toggle.
+reg  [13:0] acia_xtal_phase = 0;
+wire [13:0] acia_xtal_sum = acia_xtal_phase + 14'd576;
+reg         acia_xtal_toggle = 0;
+always @(posedge CLK_50M) begin
+	if (acia_xtal_sum >= 14'd15625) begin
+		acia_xtal_phase <= acia_xtal_sum - 14'd15625;
+		acia_xtal_toggle <= ~acia_xtal_toggle;
+	end else begin
+		acia_xtal_phase <= acia_xtal_sum;
+	end
+end
+
+reg acia_xtal_meta = 0, acia_xtal_sync = 0, acia_xtal_prev = 0;
+always @(posedge clk_sys) begin
+	acia_xtal_meta <= acia_xtal_toggle;
+	acia_xtal_sync <= acia_xtal_meta;
+	acia_xtal_prev <= acia_xtal_sync;
+end
+wire acia_xtal_ce = acia_xtal_sync ^ acia_xtal_prev;
 
 wire pll_reset;
 wire pll_cfg_reset;
@@ -910,11 +940,10 @@ wire load_prg      = ioctl_index == 9;
 
 // System configuration
 wire       model500 = status[4:2] == 0;
-// wire    model6x0 = status[4:2] == 1 || status[4:2] == 2;
-wire       model7x0 = status[4:2] == 3 || status[4:2] == 4;
-wire       modelx10 = status[4:2] == 0 || status[4:2] == 1 || status[4:2] == 3;
-// wire    modelx20 = status[4:2] == 2 || status[4:2] == 4;
-wire       cfgcust  = status[4:2] == 5;
+wire       model7x0 = status[4:2] == 4 || status[4:2] == 5 || status[4:2] == 6;
+wire       modelx10 = status[4:2] == 0 || status[4:2] == 1 || status[4:2] == 4;
+wire       modelx30 = status[4:2] == 3 || status[4:2] == 6;
+wire       cfgcust  = status[4:2] == 7;
 
 wire       model_requested = cfgcust ? |status[6:5] : ~model500;  // 0=P, 1=B
 wire       profile = cfgcust ? status[6]    : model7x0;           // 0=P/L, 1=H
@@ -942,6 +971,7 @@ reg  [7:0] io_cycle_data;
 
 reg        chrgen_wr;
 reg  [2:0] extbankrom = 0;
+reg  [1:0] copro_rom_present = 0;
 reg        prg_freeze;
 
 localparam [2:0] PRG_LINK_LO_READ  = 3'd0,
@@ -958,6 +988,10 @@ reg [24:0] prg_relink_line_addr;
 reg [24:0] prg_relink_mem_addr;
 reg [24:0] prg_relink_next_addr;
 reg  [7:0] prg_relink_link_lo;
+
+wire copro_en = model_active && (cfgcust ? status[7] : modelx30) && copro_rom_present[profile];
+wire copro_mem_enable = reset_n && !ioctl_download && !ioctl_req_wr &&
+                        !prg_relink && !inj_meminit && !erasing && !force_erase;
 
 always @(posedge clk_sys) begin
 	reg  [4:0] erase_to;
@@ -1126,21 +1160,16 @@ always @(posedge clk_sys) begin
 			if (ioctl_addr < 'hB000)
 				ioctl_req_wr <= 1;
 		end
-		else if (load_rom_b6x0) begin
-			if (ioctl_addr == 0)
-				ioctl_load_addr <= 25'h100_0000;
-			if (ioctl_addr < 'hB000) begin
+		else if (load_rom_b6x0 || load_rom_b7x0) begin
+			if (ioctl_addr == 0) begin
+				ioctl_load_addr <= {8'h80, load_rom_b7x0, 16'h0000};
+				copro_rom_present[load_rom_b7x0] <= 0;
+			end
+			if (ioctl_addr < 'hC000) begin
 				ioctl_req_wr <= 1;
 				if (ioctl_addr[15:12] == 'hA) chrgen_wr <= 1;
 			end
-		end
-		else if (load_rom_b7x0) begin
-			if (ioctl_addr == 0)
-				ioctl_load_addr <= 25'h101_0000;
-			if (ioctl_addr < 'hB000) begin
-				ioctl_req_wr <= 1;
-				if (ioctl_addr[15:12] == 'hA) chrgen_wr <= 1;
-			end
+			if (ioctl_addr == 'hBFFF) copro_rom_present[load_rom_b7x0] <= 1;
 		end
 		else if (load_prg) begin
 			if (ioctl_addr == 0) begin
@@ -1337,11 +1366,13 @@ cbm2_main main (
 
 	.model(model_active),
 	.profile(profile),
+	.monoColour(cfgcust ? status[53:52] : {1'b0, model7x0}),
 	.ntsc(ntsc_active),
 	.newVic(newVic),
 	.cpu2MHz(cpu2MHz),
 	.ramSize(ramsize),
-	.copro(2'b00),
+	.coproEn(copro_en),
+	.coproMemEnable(copro_mem_enable),
 	.extbankrom(extbankrom),
 	.extbankram(status[41:38]),
 
@@ -1349,7 +1380,16 @@ cbm2_main main (
 	.pause_out(pause),
 
 	.clk_sys(clk_sys),
+	.clk_sdr(clk_sdr),
 	.reset_n(reset_n),
+
+	.acia_xtal_ce(acia_xtal_ce),
+	.uart_rxd(UART_RXD),
+	.uart_txd(UART_TXD),
+	.uart_cts(UART_CTS),
+	.uart_rts(UART_RTS),
+	.uart_dsr(UART_DSR),
+	.uart_dtr(UART_DTR),
 
 	.kbd_reset(~reset_n & ~status[13]),
 	.ps2_key(ps2_key),

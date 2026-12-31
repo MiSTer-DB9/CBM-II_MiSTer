@@ -61,6 +61,7 @@ reg       ca;
 reg [4:0] ilr;
 reg [4:0] air[6];
 
+wire       irq = |air[0];
 wire      rd = !cs_n & rw;
 wire      wr = !cs_n & !rw;
 
@@ -134,8 +135,6 @@ end
 wire [4:0] intreq = ilr & ddrc[4:0];
 wire [4:0] actint = air[0] | air[1] | air[2] | air[3] | air[4] | air[5];
 wire [4:0] actmsk = {~actint[4], ~actint[3] & actmsk[4], ~actint[2] & actmsk[3], ~actint[1] & actmsk[2], ~actint[0] & actmsk[1]};
-
-wire       irq = |air[0];
 
 // Interrupt control
 always @(posedge clk) begin
